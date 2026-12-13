@@ -49,32 +49,40 @@ Future<void> setupNotificationsAfterLogin() async {
   }
 }
 
+bool _isCheckingChanges = false;
+
 /// Immediate diff check when app is open or resumed.
 Future<void> checkStatusChangesNow() async {
-  final token = await AuthService().getToken();
-  if (token == null) return;
+  if (_isCheckingChanges) return;
+  _isCheckingChanges = true;
+  try {
+    final token = await AuthService().getToken();
+    if (token == null) return;
 
-  final txs = await BorrowService().fetchMyTransactions(forceRefresh: true);
-  await NotificationCacheService().checkBorrowChanges(txs);
-  if (!kIsWeb) {
-    await NotificationService.instance.scheduleBookDeadlines(txs);
-  }
+    final txs = await BorrowService().fetchMyTransactions(forceRefresh: true);
+    await NotificationCacheService().checkBorrowChanges(txs);
+    if (!kIsWeb) {
+      await NotificationService.instance.scheduleBookDeadlines(txs);
+    }
 
-  final sessions = await PcService().fetchMySessions();
-  await NotificationCacheService().checkPcChanges(sessions);
-  if (!kIsWeb) {
-    for (final s in sessions) {
-      if (s.isActive) {
-        await NotificationService.instance.schedulePcSessionAlarm(s);
+    final sessions = await PcService().fetchMySessions();
+    await NotificationCacheService().checkPcChanges(sessions);
+    if (!kIsWeb) {
+      for (final s in sessions) {
+        if (s.isActive) {
+          await NotificationService.instance.schedulePcSessionAlarm(s);
+        }
       }
     }
+
+    final logs = await AuthService().getGateLogs();
+    await NotificationCacheService().checkGateChanges(logs);
+
+    await NotificationService.instance.syncNotificationsWithAccount();
+
+    // Sync favorites from the account
+    await FavoriteService().getFavoriteIds();
+  } finally {
+    _isCheckingChanges = false;
   }
-
-  final logs = await AuthService().getGateLogs();
-  await NotificationCacheService().checkGateChanges(logs);
-
-  await NotificationService.instance.syncNotificationsWithAccount();
-
-  // Sync favorites from the account
-  await FavoriteService().getFavoriteIds();
 }

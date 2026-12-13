@@ -4,7 +4,7 @@ importScripts('https://www.gstatic.com/firebasejs/10.12.0/firebase-messaging-com
 
 // Initialize the Firebase app in the service worker
 firebase.initializeApp({
-  apiKey: "AIzaSyDyivw8v1Wmm51_2qXCMo45AzxmLXXBEYE",
+  apiKey: "AIzaSyDyivw8v1Wmm51_2qXCMo45AzxmlXXBEYE",
   authDomain: "libraguard-57def.firebaseapp.com",
   projectId: "libraguard-57def",
   storageBucket: "libraguard-57def.firebasestorage.app",
@@ -19,8 +19,14 @@ const messaging = firebase.messaging();
 messaging.onBackgroundMessage((payload) => {
   console.log('[firebase-messaging-sw.js] Received background message ', payload);
 
-  const title = payload.notification?.title || payload.data?.title || 'LibraGuard';
-  const body = payload.notification?.body || payload.data?.body || payload.data?.message || 'New notification from LibraGuard';
+  // When FCM sends a `notification` block, the browser/Firebase SDK displays it
+  // automatically; only show manually for data-only payloads to avoid duplicates.
+  if (payload.notification) {
+    return;
+  }
+
+  const title = payload.data?.title || payload.data?.header || 'LibraGuard';
+  const body = payload.data?.body || payload.data?.message || payload.data?.content || 'New notification from LibraGuard';
 
   const notificationOptions = {
     body: body,
@@ -33,7 +39,7 @@ messaging.onBackgroundMessage((payload) => {
     }
   };
 
-  self.registration.showNotification(title, notificationOptions);
+  return self.registration.showNotification(title, notificationOptions);
 });
 
 self.addEventListener('notificationclick', (event) => {
@@ -42,7 +48,7 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
-        if (client.url.includes('LibraGuard') && 'focus' in client) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
           return client.focus();
         }
       }

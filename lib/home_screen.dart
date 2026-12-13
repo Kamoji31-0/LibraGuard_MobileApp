@@ -100,6 +100,8 @@ Set<String> _selectedGenres = {};
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    NotificationService.instance.notificationRefreshNotifier
+        .addListener(_onNotificationsChanged);
     _loadUserProfile();
     _loadHomeBooks();
     _fetchOccupancy();
@@ -121,23 +123,11 @@ Set<String> _selectedGenres = {};
     final int unread = await NotificationService.instance.getUnreadCount();
     final bool is2FAEnabled = await AuthService().is2FAEnabled();
 
-    // Check for missing profile credentials
+    // Check for missing profile credentials (role-aware)
     int missingCount = 0;
     final cachedProfile = await AuthService().getCachedProfile();
     if (cachedProfile != null) {
-      final name = (cachedProfile['name'] ?? cachedProfile['fullName'] ?? '').toString().trim();
-      final idNumber = (cachedProfile['idNumber'] ?? '').toString().trim();
-      final contact = (cachedProfile['contact'] ?? cachedProfile['phone'] ?? '').toString().trim();
-      final age = (cachedProfile['age'] ?? '').toString().trim();
-      final dept = (cachedProfile['dept'] ?? cachedProfile['department'] ?? '').toString().trim();
-      final year = (cachedProfile['year'] ?? cachedProfile['yearLevel'] ?? '').toString().trim();
-
-      if (name.isEmpty) missingCount++;
-      if (idNumber.isEmpty) missingCount++;
-      if (contact.isEmpty) missingCount++;
-      if (age.isEmpty || age == '0') missingCount++;
-      if (dept.isEmpty || dept == 'N/A') missingCount++;
-      if (year.isEmpty || year == 'N/A') missingCount++;
+      missingCount = AuthService.getMissingProfileFields(cachedProfile).length;
     }
 
     // Badge = unread notifications + 1 per security issue
@@ -225,26 +215,35 @@ final books = await _bookService.fetchBooks();
   }
 
   void _startOccupancyPolling() {
-    _occupancyTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      _fetchOccupancy();
-      checkStatusChangesNow();
+    _occupancyTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
+      await _fetchOccupancy();
+      await checkStatusChangesNow();
+      if (mounted) _loadNotificationCount();
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      checkStatusChangesNow();
+      checkStatusChangesNow().then((_) {
+        if (mounted) _loadNotificationCount();
+      });
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    NotificationService.instance.notificationRefreshNotifier
+        .removeListener(_onNotificationsChanged);
     _occupancyTimer?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  void _onNotificationsChanged() {
+    if (mounted) _loadNotificationCount();
   }
 
   Future<void> _loadUserProfile() async {

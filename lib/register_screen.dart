@@ -17,9 +17,10 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
-  final _formKey = GlobalKey<FormState>();
+  GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _idController = TextEditingController();
+  final _contactController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmController = TextEditingController();
@@ -27,6 +28,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   String? _selectedYearLevel;
   String? _selectedDepartment;
+  String? _selectedEmploymentType;
   bool _showPasswordChecklist = false;
   bool _isLoading = false;
   bool _agreedToTerms = false;
@@ -52,6 +54,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   void dispose() {
     _nameController.dispose();
     _idController.dispose();
+    _contactController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     _confirmController.dispose();
@@ -104,6 +107,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
     } catch (_) {}
   }
 
+  String get _apiRole => switch (_selectedRole) {
+        'STUDENT' => 'Student',
+        'VISITOR' => 'Visitor',
+        'FACULTY' => 'Faculty',
+        'ADMIN' => 'Admin',
+        _ => 'Student',
+      };
+
+  bool get _isEmployeeRole =>
+      _selectedRole == 'FACULTY' || _selectedRole == 'ADMIN';
+
+  bool get _hasPasswordField => _selectedRole != 'ADMIN';
+
   void _register() async {
     if (!_formKey.currentState!.validate()) return;
     if (!_agreedToTerms) {
@@ -120,13 +136,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final result = await _authService.register(
       name: _nameController.text.trim(),
       email: _emailController.text.trim(),
-      password: _passwordController.text,
-      idNumber: _selectedRole == 'STUDENT' ? _idController.text.trim() : '',
-      age: _ageController.text.trim(),
+      password: _hasPasswordField ? _passwordController.text : null,
+      idNumber: _selectedRole == 'VISITOR' ? '' : _idController.text.trim(),
+      age: _isEmployeeRole ? null : _ageController.text.trim(),
       department:
-          _selectedRole == 'STUDENT' ? (_selectedDepartment ?? '') : null,
+          _selectedRole == 'VISITOR' ? null : (_selectedDepartment ?? ''),
       yearLevel: _selectedRole == 'STUDENT' ? (_selectedYearLevel ?? '') : null,
-      role: _selectedRole == 'STUDENT' ? 'Student' : 'Visitor',
+      contact: _isEmployeeRole ? _contactController.text.trim() : null,
+      employmentType: _selectedRole == 'FACULTY'
+          ? _selectedEmploymentType
+          : (_selectedRole == 'ADMIN' ? 'Full time' : null),
+      role: _apiRole,
     );
 
     setState(() => _isLoading = false);
@@ -141,6 +161,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       final registeredEmail = _emailController.text.trim();
       final bool emailWarning = result['emailWarning'] == true;
+      final bool isAdminRole = _selectedRole == 'ADMIN';
+      final String? serverMsg = result['message']?.toString().trim();
 
       showDialog(
         context: context,
@@ -166,14 +188,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   child: Icon(
                     emailWarning
                         ? Icons.warning_amber_rounded
-                        : Icons.mark_email_read_outlined,
+                        : (isAdminRole
+                            ? Icons.hourglass_top_rounded
+                            : Icons.mark_email_read_outlined),
                     color: emailWarning ? Colors.orange : _accentColor,
                     size: 48,
                   ),
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  emailWarning ? 'Account Created' : 'Check Your Email',
+                  emailWarning
+                      ? 'Account Created'
+                      : (isAdminRole
+                          ? 'Account Under Review'
+                          : 'Check Your Email'),
                   style: TextStyle(
                     color: _textColor,
                     fontSize: 22,
@@ -184,7 +212,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 Text(
                   emailWarning
                       ? 'Your account was created successfully, but the verification email could not be sent. Please contact the library administrator to activate your account.'
-                      : 'A verification link has been sent to your email. Please verify your account before logging in.',
+                      : isAdminRole
+                          ? (serverMsg != null && serverMsg.isNotEmpty
+                              ? serverMsg
+                              : 'Your account will be reviewed. A password-set link will be emailed to you once approved.')
+                          : 'A verification link has been sent to your email. Please verify your account before logging in.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: _textColor.withValues(alpha: 0.8),
@@ -392,24 +424,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   child: Form(
                     key: _formKey,
                     child: Column(
+                      key: ValueKey('register_role_$_selectedRole'),
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        
-                        
-                        Container(
-                          width: double.infinity,
-                          height: 56,
-                          decoration: BoxDecoration(
-                            color:
-                                Theme.of(context).brightness == Brightness.dark
-                                    ? Colors.white.withOpacity(0.05)
-                                    : const Color(0xFFF1F5F9),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(children: [
-                            _buildRoleTab('STUDENT', Icons.school_outlined),
-                            _buildRoleTab('VISITOR', Icons.person_outline),
-                          ]),
+                        Row(
+                          children: [
+                            _buildRoleTab('STUDENT'),
+                            const SizedBox(width: 6),
+                            _buildRoleTab('VISITOR'),
+                            const SizedBox(width: 6),
+                            _buildRoleTab('FACULTY'),
+                            const SizedBox(width: 6),
+                            _buildRoleTab('ADMIN'),
+                          ],
                         ),
                         const SizedBox(height: 24),
 
@@ -417,7 +444,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         _buildLabel('Full Name'),
                         const SizedBox(height: 8),
                         GlowTextField(
-                          hint: 'Jane Doe',
+                          hint: 'JUAN DELA CRUZ',
                           icon: Icons.person_outline,
                           controller: _nameController,
                           validator: (v) {
@@ -438,6 +465,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           _buildLabel('Student ID Number'),
                           const SizedBox(height: 8),
                           GlowTextField(
+                            key: const ValueKey('student_id_field'),
                             hint: '2023-00216',
                             icon: Icons.tag_outlined,
                             controller: _idController,
@@ -459,27 +487,85 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           _buildDepartmentDropdown(),
                         ],
 
-                        // Age (all roles)
-                        const SizedBox(height: 24),
-                        _buildLabel('Age'),
-                        const SizedBox(height: 8),
-                        GlowTextField(
-                          hint: 'e.g. 19',
-                          icon: Icons.cake_outlined,
-                          controller: _ageController,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly
+                        // FACULTY & ADMIN fields
+                        if (_isEmployeeRole) ...[
+                          const SizedBox(height: 24),
+                          _buildLabel('Employee ID Number'),
+                          const SizedBox(height: 8),
+                          GlowTextField(
+                            key: ValueKey('employee_id_$_selectedRole'),
+                            hint: 'e.g. 2024-00001',
+                            icon: Icons.tag_outlined,
+                            controller: _idController,
+                            validator: (v) {
+                              if (v == null || v.trim().isEmpty)
+                                return 'Please enter your Employee ID';
+                              if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9\-]{2,24}$')
+                                  .hasMatch(v.trim())) {
+                                return 'Format must be e.g. 2024-00001';
+                              }
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 24),
+                          _buildLabel('Contact Number'),
+                          const SizedBox(height: 8),
+                          GlowTextField(
+                            key: ValueKey('contact_$_selectedRole'),
+                            hint: '09XXXXXXXXX',
+                            icon: Icons.tag_outlined,
+                            controller: _contactController,
+                            keyboardType: TextInputType.phone,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(11),
+                            ],
+                            validator: (v) {
+                              if (v == null || v.trim().isEmpty)
+                                return 'Please enter your contact number';
+                              if (!RegExp(r'^09\d{9}$').hasMatch(v.trim()))
+                                return 'Format must be: 09XXXXXXXXX (11 digits)';
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 24),
+                          _buildLabel('Department'),
+                          const SizedBox(height: 8),
+                          _buildDepartmentDropdown(),
+                          const SizedBox(height: 24),
+                          if (_selectedRole == 'FACULTY') ...[
+                            _buildLabel('Employment Type'),
+                            const SizedBox(height: 8),
+                            _buildEmploymentTypeDropdown(),
+                          ] else ...[
+                            _buildFixedEmploymentTypeBox(),
                           ],
-                          validator: (v) {
-                            if (v == null || v.trim().isEmpty)
-                              return 'Please enter your age';
-                            final age = int.tryParse(v.trim());
-                            if (age == null || age < 10 || age > 120)
-                              return 'Please enter a valid age';
-                            return null;
-                          },
-                        ),
+                        ],
+
+                        // Age (Student & Visitor only)
+                        if (!_isEmployeeRole) ...[
+                          const SizedBox(height: 24),
+                          _buildLabel('Age'),
+                          const SizedBox(height: 8),
+                          GlowTextField(
+                            hint: 'e.g. 19',
+                            icon: Icons.cake_outlined,
+                            controller: _ageController,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly
+                            ],
+                            validator: (v) {
+                              if (v == null || v.trim().isEmpty)
+                                return 'Please enter your age';
+                              final age = int.tryParse(v.trim());
+                              if (age == null || age < 10 || age > 120) {
+                                return 'Please enter a valid age';
+                              }
+                              return null;
+                            },
+                          ),
+                        ],
 
                         // Email
                         const SizedBox(height: 24),
@@ -489,6 +575,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           hint: 'scholar@libraguard.edu',
                           icon: Icons.email_outlined,
                           controller: _emailController,
+                          keyboardType: TextInputType.emailAddress,
                           validator: (v) {
                             if (v == null || v.trim().isEmpty)
                               return 'Please enter your email';
@@ -500,52 +587,54 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           },
                         ),
 
-                        // Password
-                        const SizedBox(height: 24),
-                        _buildLabel('Password'),
-                        const SizedBox(height: 8),
-                        Focus(
-                          onFocusChange: (hasFocus) =>
-                              setState(() => _showPasswordChecklist = hasFocus),
-                          child: GlowTextField(
-                            hint: 'Create a strong password...',
+                        // Password & Confirm Password (all roles except ADMIN)
+                        if (_hasPasswordField) ...[
+                          const SizedBox(height: 24),
+                          _buildLabel('Password'),
+                          const SizedBox(height: 8),
+                          Focus(
+                            onFocusChange: (hasFocus) =>
+                                setState(() => _showPasswordChecklist = hasFocus),
+                            child: GlowTextField(
+                              hint: 'Create a strong password...',
+                              icon: Icons.lock_outline,
+                              isPassword: true,
+                              controller: _passwordController,
+                              validator: (v) {
+                                if (v == null || v.isEmpty)
+                                  return 'Please enter a password';
+                                if (v.length < 8)
+                                  return 'Password must be at least 8 characters';
+                                if (!v.contains(RegExp(r'[A-Z]')))
+                                  return 'Must contain at least one uppercase letter';
+                                if (!v.contains(RegExp(r'[a-z]')))
+                                  return 'Must contain at least one lowercase letter';
+                                if (!v.contains(RegExp(r'[0-9]')))
+                                  return 'Must contain at least one number';
+                                return null;
+                              },
+                            ),
+                          ),
+                          if (_showPasswordChecklist) _buildPasswordChecklist(),
+
+                          // Confirm Password
+                          const SizedBox(height: 24),
+                          _buildLabel('Confirm Password'),
+                          const SizedBox(height: 8),
+                          GlowTextField(
+                            hint: 'Confirm your password...',
                             icon: Icons.lock_outline,
                             isPassword: true,
-                            controller: _passwordController,
+                            controller: _confirmController,
                             validator: (v) {
                               if (v == null || v.isEmpty)
-                                return 'Please enter a password';
-                              if (v.length < 8)
-                                return 'Password must be at least 8 characters';
-                              if (!v.contains(RegExp(r'[A-Z]')))
-                                return 'Must contain at least one uppercase letter';
-                              if (!v.contains(RegExp(r'[a-z]')))
-                                return 'Must contain at least one lowercase letter';
-                              if (!v.contains(RegExp(r'[0-9]')))
-                                return 'Must contain at least one number';
+                                return 'Please confirm your password';
+                              if (v != _passwordController.text)
+                                return 'Passwords do not match';
                               return null;
                             },
                           ),
-                        ),
-                        if (_showPasswordChecklist) _buildPasswordChecklist(),
-
-                        // Confirm Password
-                        const SizedBox(height: 24),
-                        _buildLabel('Confirm Password'),
-                        const SizedBox(height: 8),
-                        GlowTextField(
-                          hint: 'Confirm your password...',
-                          icon: Icons.lock_outline,
-                          isPassword: true,
-                          controller: _confirmController,
-                          validator: (v) {
-                            if (v == null || v.isEmpty)
-                              return 'Please confirm your password';
-                            if (v != _passwordController.text)
-                              return 'Passwords do not match';
-                            return null;
-                          },
-                        ),
+                        ],
 
                         const SizedBox(height: 24),
 
@@ -562,9 +651,22 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           const SizedBox(height: 12),
                         ],
 
+                        // Admin review banner
+                        if (_selectedRole == 'ADMIN') ...[
+                          _buildInfoBanner(
+                            icon: Icons.mark_email_unread_outlined,
+                            text:
+                                'Your account will be reviewed. A password-set '
+                                'link will be emailed to you once approved.',
+                            color: const Color(0xFFFFF3CD),
+                            textColor: const Color(0xFF856404),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+
                         // Staff banner (all roles)
                         _buildInfoBanner(
-                          icon: Icons.info_outline_rounded,
+                          icon: Icons.lock_outline_rounded,
                           boldPrefix: 'Library Staff? ',
                           text:
                               'Staff accounts are created by the administrator. '
@@ -712,55 +814,67 @@ class _RegisterScreenState extends State<RegisterScreen> {
     );
   }
 
-  Widget _buildRoleTab(String role, IconData icon) {
+  Widget _buildRoleTab(String role) {
     final isSelected = _selectedRole == role;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Expanded(
       child: GestureDetector(
         onTap: () {
           if (_selectedRole == role) return;
           setState(() {
             _selectedRole = role;
+            _formKey = GlobalKey<FormState>();
             _idController.clear();
+            _contactController.clear();
             _selectedYearLevel = null;
             _selectedDepartment = null;
+            _selectedEmploymentType = null;
+            _showPasswordChecklist = false;
+            if (role == 'ADMIN') {
+              _passwordController.clear();
+              _confirmController.clear();
+            }
           });
         },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
-          margin: const EdgeInsets.all(4),
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
           decoration: BoxDecoration(
-            color: isSelected ? _accentColor : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            color: isSelected
+                ? _accentColor
+                : (isDark
+                    ? Colors.white.withValues(alpha: 0.05)
+                    : const Color(0xFFF8FAFC)),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isSelected
+                  ? _accentColor
+                  : (isDark
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : const Color(0xFFE2E8F0)),
+            ),
             boxShadow: isSelected
                 ? [
                     BoxShadow(
-                        color: _accentColor.withOpacity(0.3),
-                        blurRadius: 4,
+                        color: _accentColor.withValues(alpha: 0.28),
+                        blurRadius: 6,
                         offset: const Offset(0, 2))
                   ]
                 : null,
           ),
           alignment: Alignment.center,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: isSelected ? Colors.white : _textColor.withOpacity(0.6),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              role,
+              style: TextStyle(
+                color: isSelected ? Colors.white : _textColor.withOpacity(0.7),
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.8,
+                fontSize: 12,
               ),
-              const SizedBox(width: 8),
-              Text(
-                role,
-                style: TextStyle(
-                  color:
-                      isSelected ? Colors.white : _textColor.withOpacity(0.6),
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.2,
-                  fontSize: 13,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -888,32 +1002,142 @@ class _RegisterScreenState extends State<RegisterScreen> {
     {'code': 'BSED', 'name': 'Bachelor of Secondary Education'},
   ];
 
+  static const List<String> _adminDepartments = [
+    'Guidance',
+    'HR',
+    'Registrar',
+    'OSA',
+    'NSTP',
+    'MIS',
+    'QA',
+    'OUR',
+    'Cashier',
+  ];
+
+  static const List<String> _employmentTypes = [
+    'Full time',
+    'Part time',
+  ];
+
   Widget _buildDepartmentDropdown() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bool isAdmin = _selectedRole == 'ADMIN';
+    final List<DropdownMenuItem<String>> items = isAdmin
+        ? _adminDepartments
+            .map((dept) => DropdownMenuItem<String>(
+                  value: dept,
+                  child: Text(dept, overflow: TextOverflow.ellipsis),
+                ))
+            .toList()
+        : _departments.map((dept) {
+            final value = '${dept['code']} - ${dept['name']}';
+            return DropdownMenuItem<String>(
+              value: value,
+              child: Text(value, overflow: TextOverflow.ellipsis),
+            );
+          }).toList();
+
+    final String hintText =
+        _selectedRole == 'STUDENT' ? 'Select your course...' : 'Select department';
+
     return DropdownButtonFormField<String>(
+      key: ValueKey('dept_dropdown_$_selectedRole'),
       value: _selectedDepartment,
       isExpanded: true,
       decoration: _dropdownDecoration(
           icon: Icons.account_balance_outlined, isDark: isDark),
       dropdownColor: isDark ? const Color(0xFF1E293B) : Colors.white,
-      hint: Text('Select your course...',
+      hint: Text(hintText,
           style: TextStyle(color: _textColor.withOpacity(0.4))),
       style: TextStyle(color: _textColor, fontSize: 15),
       icon: Icon(Icons.keyboard_arrow_down_rounded,
           color: _textColor.withOpacity(0.5)),
       borderRadius: BorderRadius.circular(16),
-      items: _departments.map((dept) {
-        final value = '${dept['code']} - ${dept['name']}';
-        return DropdownMenuItem<String>(
-          value: value,
-          child: Text('${dept['code']} - ${dept['name']}',
-              overflow: TextOverflow.ellipsis),
-        );
-      }).toList(),
+      items: items,
       onChanged: (val) => setState(() => _selectedDepartment = val),
       validator: (v) => (v == null || v.isEmpty)
-          ? 'Please select your course / department'
+          ? (_selectedRole == 'STUDENT'
+              ? 'Please select your course / department'
+              : 'Please select your department')
           : null,
+    );
+  }
+
+  Widget _buildEmploymentTypeDropdown() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return DropdownButtonFormField<String>(
+      key: const ValueKey('employment_type_faculty'),
+      value: _selectedEmploymentType,
+      isExpanded: true,
+      decoration:
+          _dropdownDecoration(icon: Icons.work_outline_rounded, isDark: isDark),
+      dropdownColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+      hint: Text('Select employment type',
+          style: TextStyle(color: _textColor.withOpacity(0.4))),
+      style: TextStyle(color: _textColor, fontSize: 15),
+      icon: Icon(Icons.keyboard_arrow_down_rounded,
+          color: _textColor.withOpacity(0.5)),
+      borderRadius: BorderRadius.circular(16),
+      items: _employmentTypes
+          .map((type) => DropdownMenuItem<String>(
+                value: type,
+                child: Text(type),
+              ))
+          .toList(),
+      onChanged: (val) => setState(() => _selectedEmploymentType = val),
+      validator: (v) => (v == null || v.isEmpty)
+          ? 'Please select your employment type'
+          : null,
+    );
+  }
+
+  Widget _buildFixedEmploymentTypeBox() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.indigo.withValues(alpha: 0.14)
+            : const Color(0xFFEEF2FF),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDark
+              ? Colors.indigo.withValues(alpha: 0.35)
+              : const Color(0xFFC7D2FE),
+        ),
+      ),
+      child: Row(
+        children: [
+          Text(
+            'Employment Type:',
+            style: TextStyle(
+              color: isDark ? Colors.indigo.shade200 : const Color(0xFF4F46E5),
+              fontWeight: FontWeight.w700,
+              fontSize: 13.5,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Full time',
+              style: TextStyle(
+                color: isDark ? Colors.indigo.shade100 : const Color(0xFF6366F1),
+                fontWeight: FontWeight.w600,
+                fontSize: 13.5,
+              ),
+            ),
+          ),
+          Text(
+            '(fixed)',
+            style: TextStyle(
+              color: (isDark ? Colors.indigo.shade200 : const Color(0xFF6366F1))
+                  .withValues(alpha: 0.65),
+              fontSize: 12.5,
+            ),
+          ),
+        ],
+      ),
     );
   }
 

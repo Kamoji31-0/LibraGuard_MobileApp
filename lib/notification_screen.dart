@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'services/auth_service.dart';
 import 'services/notification_service.dart';
 import 'profile_screen.dart';
@@ -27,7 +26,20 @@ class _NotificationScreenState extends State<NotificationScreen> {
   @override
   void initState() {
     super.initState();
+    NotificationService.instance.notificationRefreshNotifier
+        .addListener(_onNotificationsChanged);
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    NotificationService.instance.notificationRefreshNotifier
+        .removeListener(_onNotificationsChanged);
+    super.dispose();
+  }
+
+  void _onNotificationsChanged() {
+    if (mounted) _loadData();
   }
 
   Future<void> _loadData() async {
@@ -35,24 +47,11 @@ class _NotificationScreenState extends State<NotificationScreen> {
     final list = await NotificationService.instance.getStoredNotifications();
     list.sort((a, b) => b.firedAt.compareTo(a.firedAt));
 
-    // Detect missing profile credentials
-    final missing = <String>[];
+    // Detect missing profile credentials (role-aware)
     final cachedProfile = await _authService.getCachedProfile();
-    if (cachedProfile != null) {
-      final name = (cachedProfile['name'] ?? cachedProfile['fullName'] ?? '').toString().trim();
-      final idNumber = (cachedProfile['idNumber'] ?? '').toString().trim();
-      final contact = (cachedProfile['contact'] ?? cachedProfile['phone'] ?? '').toString().trim();
-      final age = (cachedProfile['age'] ?? '').toString().trim();
-      final dept = (cachedProfile['dept'] ?? cachedProfile['department'] ?? '').toString().trim();
-      final year = (cachedProfile['year'] ?? cachedProfile['yearLevel'] ?? '').toString().trim();
-
-      if (name.isEmpty) missing.add('Full Name');
-      if (idNumber.isEmpty) missing.add('ID Number');
-      if (contact.isEmpty) missing.add('Contact Number');
-      if (age.isEmpty || age == '0') missing.add('Age');
-      if (dept.isEmpty || dept == 'N/A') missing.add('Department');
-      if (year.isEmpty || year == 'N/A') missing.add('Year Level');
-    }
+    final missing = cachedProfile != null
+        ? AuthService.getMissingProfileFields(cachedProfile)
+        : <String>[];
 
     if (mounted) {
       setState(() {

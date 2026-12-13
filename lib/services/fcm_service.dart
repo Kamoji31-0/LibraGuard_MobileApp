@@ -1,8 +1,10 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
-import 'notification_service.dart';
+import 'package:flutter/widgets.dart';
 import 'auth_service.dart';
+import 'notification_cache_service.dart';
+import 'notification_service.dart';
 
 /// Public VAPID key generated from Firebase Console -> Project Settings -> Cloud Messaging -> Web Push certificates.
 const String fcmVapidKey =
@@ -38,22 +40,17 @@ Future<void> _handleIncomingMessage(RemoteMessage message) async {
     final String? title = data['title']?.toString();
 
     if (entityType != null && status != null && id != null && title != null) {
-      if (!kIsWeb) {
-        await NotificationService.instance.showStatusNotification(
-          type: entityType,
-          status: status,
-          itemTitle: title,
-          id: id,
-        );
-      } else {
-        await NotificationService.instance.logNotification(NotificationItem(
-          id: id,
-          title: entityType == 'borrow' ? 'Borrow Update' : 'PC Session Update',
-          subtitle: 'Status updated to: $status for $title',
-          type: 'status',
-          firedAt: DateTime.now(),
-        ));
+      if (entityType == 'borrow') {
+        await NotificationCacheService().recordBorrowStatusFromPush(id, status);
+      } else if (entityType == 'pc') {
+        await NotificationCacheService().recordPcStatusFromPush(id, status);
       }
+      await NotificationService.instance.showStatusNotification(
+        type: entityType,
+        status: status,
+        itemTitle: title,
+        id: id,
+      );
       handled = true;
     }
   } else if (type == 'gate_log') {
@@ -63,24 +60,23 @@ Future<void> _handleIncomingMessage(RemoteMessage message) async {
     final String? lane = data['lane']?.toString();
 
     if (logId != null && timeIn != null && lane != null) {
-      final bool isOut = timeOut != null && timeOut != 'null' && timeOut.isNotEmpty && timeOut != 'Active';
-      if (!kIsWeb) {
-        await NotificationService.instance.showGateNotification(
-          timeIn: timeIn,
-          timeOut: timeOut == 'null' ? null : timeOut,
-          lane: lane,
-          logId: logId,
-          isTimeOut: isOut,
-        );
-      } else {
-        await NotificationService.instance.logNotification(NotificationItem(
-          id: logId,
-          title: isOut ? 'Gate Exit Logged' : 'Gate Entry Logged',
-          subtitle: 'Lane: $lane | ${isOut ? "Exit: $timeOut" : "Entry: $timeIn"}',
-          type: 'gate',
-          firedAt: DateTime.now(),
-        ));
-      }
+      final bool isOut = timeOut != null &&
+          timeOut != 'null' &&
+          timeOut.isNotEmpty &&
+          timeOut != 'Active';
+      await NotificationCacheService().recordGateFromPush(
+        logId: logId,
+        timeIn: timeIn,
+        timeOut: timeOut == 'null' ? null : timeOut,
+        isTimeOut: isOut,
+      );
+      await NotificationService.instance.showGateNotification(
+        timeIn: timeIn,
+        timeOut: timeOut == 'null' ? null : timeOut,
+        lane: lane,
+        logId: logId,
+        isTimeOut: isOut,
+      );
       handled = true;
     }
   }
@@ -97,32 +93,26 @@ Future<void> _handleIncomingMessage(RemoteMessage message) async {
         data['content']?.toString();
 
     if (fallbackTitle != null && fallbackTitle.isNotEmpty) {
-      if (!kIsWeb) {
-        await NotificationService.instance.showGenericNotification(
-          title: fallbackTitle,
-          body: fallbackBody ?? '',
-          type: data['type']?.toString() ?? 'status',
-        );
-      } else {
-        final String msgId = message.messageId ??
-            data['id']?.toString() ??
-            DateTime.now().millisecondsSinceEpoch.toString();
-        await NotificationService.instance.logNotification(NotificationItem(
-          id: msgId,
-          title: fallbackTitle,
-          subtitle: fallbackBody,
-          type: data['type']?.toString() ?? 'status',
-          firedAt: message.sentTime ?? DateTime.now(),
-        ));
-      }
+      await NotificationService.instance.showGenericNotification(
+        title: fallbackTitle,
+        body: fallbackBody ?? '',
+        type: data['type']?.toString() ?? 'status',
+      );
     }
   }
 }
 
 class FcmService {
+  static bool _isInitialized = false;
   final FirebaseMessaging _fcm = FirebaseMessaging.instance;
 
   Future<void> initialize() async {
+    if (_isInitialized) {
+      await refreshAndSaveToken();
+      return;
+    }
+    _isInitialized = true;
+
     // 1. Set background message handler (Mobile only; Web uses firebase-messaging-sw.js)
     if (!kIsWeb) {
       FirebaseMessaging.onBackgroundMessage(_firebaseBackgroundHandler);
@@ -159,7 +149,7 @@ class FcmService {
       if (kDebugMode) {
         print('Notification clicked! Opened app: ${message.messageId}');
       }
-      // Can perform custom navigation here depending on notification type
+      NotificationService.instance.handleFcmNavigation(message.data);
     });
 
     // 6. Handle notification click that opened the app from terminated state
@@ -168,6 +158,9 @@ class FcmService {
       if (kDebugMode) {
         print('App opened from terminated state via notification: ${initialMessage.messageId}');
       }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        NotificationService.instance.handleFcmNavigation(initialMessage.data);
+      });
     }
 
     // 7. Get and save FCM Token

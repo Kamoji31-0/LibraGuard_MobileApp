@@ -22,7 +22,7 @@ class DefaultFirebaseOptions {
   }
 
   static const FirebaseOptions web = FirebaseOptions(
-    apiKey: 'AIzaSyDyivw8v1Wmm51_2qXCMo45AzxmLXXBEYE',
+    apiKey: 'AIzaSyDyivw8v1Wmm51_2qXCMo45AzxmlXXBEYE',
     appId: '1:326585734757:web:8ba069097cd86f5683d88c',
     messagingSenderId: '326585734757',
     projectId: 'libraguard-57def',
@@ -40,7 +40,7 @@ class DefaultFirebaseOptions {
   );
 
   static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'AIzaSyDyivw8v1Wmm51_2qXCMo45AzxmLXXBEYE',
+    apiKey: 'AIzaSyDyivw8v1Wmm51_2qXCMo45AzxmlXXBEYE',
     appId: '1:326585734757:web:8ba069097cd86f5683d88c',
     messagingSenderId: '326585734757',
     projectId: 'libraguard-57def',

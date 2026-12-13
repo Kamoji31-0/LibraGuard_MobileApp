@@ -112,15 +112,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (email.isEmpty) return null;
     try {
       final prefs = await SharedPreferences.getInstance();
-      String? localYear =
-          prefs.getString('local_year_${email.toLowerCase().trim()}');
-      if (localYear == null || localYear.isEmpty || localYear == 'N/A') {
-        localYear = prefs.getString('pending_year');
-      }
-      return localYear;
+      return prefs.getString('local_year_${email.toLowerCase().trim()}');
     } catch (_) {
       return null;
     }
+  }
+
+  bool _isStudentProfile([Map<String, dynamic>? profile]) {
+    final role = (profile?['role'] ?? _userProfile?['role'] ?? 'Student')
+        .toString()
+        .trim()
+        .toLowerCase();
+    return role == 'student';
   }
 
   @override
@@ -165,19 +168,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
           final email =
               cachedProfile['email'] ?? cachedProfile['emailAddress'] ?? '';
-          _getLocalYear(email).then((localYear) {
-            if (mounted && localYear != null && localYear.isNotEmpty) {
-              if (_yearController.text == 'N/A' ||
-                  _yearController.text.isEmpty) {
-                setState(() {
-                  _yearController.text = localYear;
-                  if (_userProfile != null) {
-                    _userProfile!['year'] = localYear;
-                  }
-                });
+          if (_isStudentProfile(cachedProfile)) {
+            _getLocalYear(email).then((localYear) {
+              if (mounted && localYear != null && localYear.isNotEmpty) {
+                if (_yearController.text == 'N/A' ||
+                    _yearController.text.isEmpty) {
+                  setState(() {
+                    _yearController.text = localYear;
+                    if (_userProfile != null) {
+                      _userProfile!['year'] = localYear;
+                    }
+                  });
+                }
               }
-            }
-          });
+            });
+          }
         }
         _isLoading = false;
       });
@@ -210,7 +215,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _nameController.text = profile['name'] ?? profile['fullName'] ?? '';
     _emailController.text = profile['email'] ?? profile['emailAddress'] ?? '';
     _idController.text = profile['idNumber'] ?? '';
-    _contactController.text = profile['contact'] ?? profile['phone'] ?? '';
+    _contactController.text =
+        profile['contact'] ?? profile['contactNumber'] ?? profile['phone'] ?? '';
     _ageController.text = profile['age']?.toString() ?? '';
     _deptController.text = profile['dept'] ?? profile['department'] ?? 'N/A';
     _yearController.text = profile['year'] ?? profile['yearLevel'] ?? 'N/A';
@@ -238,13 +244,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (res['success'] == true && mounted) {
       final profile = res['data'] as Map<String, dynamic>;
       final email = profile['email'] ?? profile['emailAddress'] ?? '';
-      final localYear = await _getLocalYear(email);
+      final localYear =
+          _isStudentProfile(profile) ? await _getLocalYear(email) : null;
 
       setState(() {
         _userProfile = profile;
         _updateControllers(_userProfile!);
 
-        if (_yearController.text == 'N/A' || _yearController.text.isEmpty) {
+        if (_isStudentProfile(profile) &&
+            (_yearController.text == 'N/A' || _yearController.text.isEmpty)) {
           if (localYear != null && localYear.isNotEmpty) {
             _yearController.text = localYear;
             _userProfile!['year'] = localYear;
@@ -1206,13 +1214,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget _buildProfileBanner() {
     final fullName =
         _userProfile?['name'] ?? _userProfile?['fullName'] ?? 'LibraGuard User';
-    final role = _userProfile?['role'] ?? 'Member';
+    final role = (_userProfile?['role'] ?? 'Member').toString();
+    final roleLower = role.trim().toLowerCase();
     final email = _userProfile?['email'] ?? 'user@libraguard.edu';
     final rawDept =
-        _userProfile?['dept'] ?? _userProfile?['department'] ?? 'N/A';
+        (_userProfile?['dept'] ?? _userProfile?['department'] ?? 'N/A')
+            .toString();
     final department =
         rawDept.contains(' - ') ? rawDept.split(' - ').first.trim() : rawDept;
-    final year = _userProfile?['year'] ?? _userProfile?['yearLevel'] ?? 'N/A';
+    final year =
+        (_userProfile?['year'] ?? _userProfile?['yearLevel'] ?? 'N/A')
+            .toString();
+    final employmentType =
+        (_userProfile?['employmentType'] ??
+                (roleLower == 'admin' ? 'Full time' : 'N/A'))
+            .toString();
 
     return Container(
       width: double.infinity,
@@ -1351,9 +1367,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  _buildProfileBadge(Icons.business, department, 'Dept'),
-                  _buildProfileBadge(Icons.school, year, 'Year'),
-                  _buildProfileBadge(Icons.shield, role.toUpperCase(), 'Role'),
+                  if (roleLower == 'visitor') ...[
+                    _buildProfileBadge(
+                        Icons.verified_user_outlined, 'Limited', 'Access'),
+                    _buildProfileBadge(Icons.shield, role.toUpperCase(), 'Role'),
+                  ] else if (roleLower.contains('faculty') ||
+                      roleLower.contains('instructor') ||
+                      roleLower.contains('admin')) ...[
+                    _buildProfileBadge(Icons.business, department, 'Dept'),
+                    _buildProfileBadge(
+                        Icons.work_outline, employmentType, 'Type'),
+                    _buildProfileBadge(Icons.shield, role.toUpperCase(), 'Role'),
+                  ] else ...[
+                    _buildProfileBadge(Icons.business, department, 'Dept'),
+                    _buildProfileBadge(Icons.school, year, 'Year'),
+                    _buildProfileBadge(Icons.shield, role.toUpperCase(), 'Role'),
+                  ],
                 ],
               ),
             ),
@@ -3170,15 +3199,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 (_userProfile?['role'] ?? 'STUDENT')
                                     .toString()
                                     .toUpperCase()),
-                            _buildDialogRow(
-                                'Department',
-                                _deptController.text.contains(' - ')
-                                    ? _deptController.text
-                                        .split(' - ')
-                                        .first
-                                        .trim()
-                                    : _deptController.text),
-                            _buildDialogRow('Year', _yearController.text),
+                            if ((_userProfile?['role'] ?? '')
+                                    .toString()
+                                    .trim()
+                                    .toLowerCase() !=
+                                'visitor')
+                              _buildDialogRow(
+                                  'Department',
+                                  _deptController.text.contains(' - ')
+                                      ? _deptController.text
+                                          .split(' - ')
+                                          .first
+                                          .trim()
+                                      : _deptController.text),
+                            if (_isStudentProfile())
+                              _buildDialogRow('Year', _yearController.text),
                           ],
                         ),
                         const SizedBox(height: 16),
@@ -3938,9 +3973,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 (_userProfile?['role'] ?? 'STUDENT')
                                     .toString()
                                     .toUpperCase()),
-                            if (deptAcronym.isNotEmpty)
+                            if ((_userProfile?['role'] ?? '')
+                                        .toString()
+                                        .trim()
+                                        .toLowerCase() !=
+                                    'visitor' &&
+                                deptAcronym.isNotEmpty)
                               _buildDialogRow('Department', deptAcronym),
-                            if (_yearController.text.isNotEmpty)
+                            if (_isStudentProfile() &&
+                                _yearController.text.isNotEmpty)
                               _buildDialogRow(
                                   'Year Level', _yearController.text),
                           ],
@@ -5151,24 +5192,61 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   const SizedBox(height: 20),
                   _buildEditField('Contact Number', _contactController,
                       Icons.phone_outlined),
-                  const SizedBox(height: 20),
-                  _buildEditField('Age', _ageController, Icons.cake_outlined,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly
-                      ]),
-                  const SizedBox(height: 20),
-                  _buildEditField(
-                      'ID Number', _idController, Icons.badge_outlined,
-                      enabled: false),
-                  const SizedBox(height: 20),
-                  _buildEditField('Department', _deptController,
-                      Icons.account_balance_outlined,
-                      enabled: false),
-                  const SizedBox(height: 20),
-                  _buildEditField(
-                      'Year Level', _yearController, Icons.history_edu_outlined,
-                      enabled: false),
+                  if (!((_userProfile?['role'] ?? '')
+                              .toString()
+                              .trim()
+                              .toLowerCase()
+                              .contains('faculty') ||
+                          (_userProfile?['role'] ?? '')
+                              .toString()
+                              .trim()
+                              .toLowerCase()
+                              .contains('instructor') ||
+                          (_userProfile?['role'] ?? '')
+                              .toString()
+                              .trim()
+                              .toLowerCase()
+                              .contains('admin'))) ...[
+                    const SizedBox(height: 20),
+                    _buildEditField('Age', _ageController, Icons.cake_outlined,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly
+                        ]),
+                  ],
+                  if ((_userProfile?['role'] ?? '')
+                          .toString()
+                          .trim()
+                          .toLowerCase() !=
+                      'visitor') ...[
+                    const SizedBox(height: 20),
+                    _buildEditField(
+                        (_userProfile?['role'] ?? '')
+                                    .toString()
+                                    .trim()
+                                    .toLowerCase()
+                                    .contains('faculty') ||
+                                (_userProfile?['role'] ?? '')
+                                    .toString()
+                                    .trim()
+                                    .toLowerCase()
+                                    .contains('admin')
+                            ? 'Employee ID Number'
+                            : 'ID Number',
+                        _idController,
+                        Icons.badge_outlined,
+                        enabled: false),
+                    const SizedBox(height: 20),
+                    _buildEditField('Department', _deptController,
+                        Icons.account_balance_outlined,
+                        enabled: false),
+                  ],
+                  if (_isStudentProfile()) ...[
+                    const SizedBox(height: 20),
+                    _buildEditField(
+                        'Year Level', _yearController, Icons.history_edu_outlined,
+                        enabled: false),
+                  ],
                   const SizedBox(height: 20),
                   const Text('Gender',
                       style:

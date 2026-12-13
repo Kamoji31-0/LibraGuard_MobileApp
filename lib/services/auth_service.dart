@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'background_task.dart';
@@ -108,6 +108,16 @@ class AuthService {
           print('DEBUG: Sync FCM token success with PATCH $url');
           return;
         }
+
+        if (url.endsWith('/fcm-token')) {
+          final postRes = await http.post(uri, headers: headers, body: body);
+          if (postRes.statusCode == 200 ||
+              postRes.statusCode == 201 ||
+              postRes.statusCode == 204) {
+            print('DEBUG: Sync FCM token success with POST $url');
+            return;
+          }
+        }
       } catch (e) {
         print('DEBUG: Failed to sync FCM token with $url: $e');
       }
@@ -133,6 +143,8 @@ class AuthService {
       await prefs.remove('cached_pc_sessions');
       await prefs.remove('cached_pc_list');
       await prefs.remove('cached_transactions_list');
+      await prefs.remove('pending_dept');
+      await prefs.remove('pending_year');
     } catch (_) {}
   }
 
@@ -191,13 +203,24 @@ class AuthService {
     return prefs.getString('app_theme_mode') ?? 'system';
   }
 
+  Future<void> _clearStaleSessionCachesForLogin() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('cached_2fa_setup');
+      await prefs.remove('cached_gate_logs');
+      await prefs.remove('cached_pc_sessions');
+      await prefs.remove('cached_transactions_list');
+    } catch (_) {}
+  }
+
   Future<Map<String, dynamic>> login(String email, String password) async {
     try {
+      final normalizedEmail = email.trim().toLowerCase();
       final response = await http.post(
         Uri.parse('$baseUrl/auth/login'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
-          'email': email,
+          'email': email.trim(),
           'password': password,
         }),
       );
@@ -207,6 +230,8 @@ class AuthService {
       if (response.statusCode == 200 ||
           response.statusCode == 201 ||
           response.statusCode == 202) {
+        await _clearStaleSessionCachesForLogin();
+
         final String msg = data['message']?.toString().toLowerCase() ?? '';
         final bool msgMentions2FA = msg.contains('2fa') ||
             msg.contains('mfa') ||
@@ -233,6 +258,22 @@ class AuthService {
           };
         }
 
+        final user = data['user'] ?? data['data'] ?? data;
+        final bool profile2FA = user is Map &&
+            (user['twoFactorEnabled'] == true ||
+                user['is2faEnabled'] == true ||
+                user['isTwoFactorEnabled'] == true);
+        await set2FAEnabled(profile2FA);
+
+        final String userEmail = (user is Map
+                ? (user['email'] ?? user['emailAddress'] ?? normalizedEmail)
+                : normalizedEmail)
+            .toString()
+            .trim()
+            .toLowerCase();
+        final String userRole =
+            (user is Map ? (user['role'] ?? '') : '').toString().trim();
+
         final String? token = data['token'] ??
             data['accessToken'] ??
             data['data']?['token'] ??
@@ -242,12 +283,19 @@ class AuthService {
           final trimmed = token.trim();
           if (_isValidJwt(trimmed)) {
             await saveToken(trimmed);
-            await _applyPendingStudentFields(trimmed);
+            await _applyPendingRegistrationFields(
+              trimmed,
+              email: userEmail,
+              role: userRole,
+            );
           }
         }
 
-        final user = data['user'] ?? data['data'] ?? data;
-        await saveProfile(user);
+        if (user is Map<String, dynamic>) {
+          await saveProfile(user);
+        } else if (user is Map) {
+          await saveProfile(Map<String, dynamic>.from(user));
+        }
 
         final fullName =
             (user['name'] ?? user['fullName'] ?? '').toString().trim();
@@ -302,51 +350,173 @@ class AuthService {
     }
   }
 
-  Future<void> _applyPendingStudentFields(String token) async {
+  static String _pendingFieldsKey(String email) =>
+      'pending_reg_fields_${email.trim().toLowerCase()}';
+
+  /// Returns missing profile credential labels tailored to the user's role.
+  static List<String> getMissingProfileFields(Map<String, dynamic> profile) {
+    final role = (profile['role'] ?? 'Student').toString().trim().toLowerCase();
+    final name =
+        (profile['name'] ?? profile['fullName'] ?? '').toString().trim();
+    final idNumber = (profile['idNumber'] ?? '').toString().trim();
+    final contact =
+        (profile['contact'] ?? profile['contactNumber'] ?? profile['phone'] ?? '')
+            .toString()
+            .trim();
+    final age = (profile['age'] ?? '').toString().trim();
+    final dept =
+        (profile['dept'] ?? profile['department'] ?? '').toString().trim();
+    final year =
+        (profile['year'] ?? profile['yearLevel'] ?? '').toString().trim();
+
+    final missing = <String>[];
+    if (name.isEmpty) missing.add('Full Name');
+
+    if (role == 'visitor') {
+      if (contact.isEmpty) missing.add('Contact Number');
+      if (age.isEmpty || age == '0') missing.add('Age');
+      return missing;
+    }
+
+    final bool isStaffOrFaculty =
+        role.contains('faculty') ||
+            role.contains('instructor') ||
+            role.contains('admin');
+
+    if (idNumber.isEmpty) {
+      missing.add(isStaffOrFaculty ? 'Employee ID' : 'ID Number');
+    }
+    if (contact.isEmpty) missing.add('Contact Number');
+    if (!isStaffOrFaculty && (age.isEmpty || age == '0')) missing.add('Age');
+    if (dept.isEmpty || dept == 'N/A') missing.add('Department');
+
+    if (!isStaffOrFaculty && (year.isEmpty || year == 'N/A')) {
+      missing.add('Year Level');
+    }
+    return missing;
+  }
+
+  Future<void> _savePendingRegistrationFields({
+    required String email,
+    required String role,
+    String? dept,
+    String? year,
+    String? contact,
+    String? employmentType,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail.isEmpty) return;
+
+    final map = <String, String>{'role': role};
+    if (dept != null && dept.trim().isNotEmpty) map['dept'] = dept.trim();
+    if (role.toLowerCase() == 'student' &&
+        year != null &&
+        year.trim().isNotEmpty) {
+      map['year'] = year.trim();
+    }
+    if (contact != null && contact.trim().isNotEmpty) {
+      map['contact'] = contact.trim();
+    }
+    if (employmentType != null && employmentType.trim().isNotEmpty) {
+      map['employmentType'] = employmentType.trim();
+    }
+
+    if (map.length <= 1) return;
     final prefs = await SharedPreferences.getInstance();
-    final pendingDept = prefs.getString('pending_dept');
-    final pendingYear = prefs.getString('pending_year');
-    if (pendingDept == null && pendingYear == null) return;
+    await prefs.setString(_pendingFieldsKey(normalizedEmail), jsonEncode(map));
+  }
 
-    try {
-      final body = <String, dynamic>{};
-      if (pendingDept != null) body['dept'] = pendingDept;
-      if (pendingYear != null) {
-        body['year'] = pendingYear;
-        body['yearLevel'] = pendingYear;
-      }
-
-      http.Response? res;
-      for (final method in ['PATCH', 'PUT']) {
-        final uri = Uri.parse('$baseUrl/users/profile');
-        res = method == 'PATCH'
-            ? await http.patch(uri,
-                headers: {
-                  'Authorization': 'Bearer $token',
-                  'Content-Type': 'application/json',
-                },
-                body: jsonEncode(body))
-            : await http.put(uri,
-                headers: {
-                  'Authorization': 'Bearer $token',
-                  'Content-Type': 'application/json',
-                },
-                body: jsonEncode(body));
-        if (res.statusCode == 200) break;
-      }
-    } catch (_) {}
+  Future<void> _applyPendingRegistrationFields(
+    String token, {
+    required String email,
+    String? role,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    // Always clear legacy unscoped keys so they never bleed across accounts.
     await prefs.remove('pending_dept');
     await prefs.remove('pending_year');
+
+    final normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail.isEmpty) return;
+
+    final raw = prefs.getString(_pendingFieldsKey(normalizedEmail));
+    if (raw == null || raw.isEmpty) return;
+
+    Map<String, dynamic> pending;
+    try {
+      pending = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      await prefs.remove(_pendingFieldsKey(normalizedEmail));
+      return;
+    }
+
+    final pendingRole = (pending['role'] ?? '').toString().trim().toLowerCase();
+    final actualRole = (role ?? '').trim().toLowerCase();
+    if (pendingRole.isNotEmpty &&
+        actualRole.isNotEmpty &&
+        pendingRole != actualRole) {
+      await prefs.remove(_pendingFieldsKey(normalizedEmail));
+      return;
+    }
+
+    final body = <String, dynamic>{};
+    final dept = pending['dept']?.toString().trim();
+    final year = pending['year']?.toString().trim();
+    final contact = pending['contact']?.toString().trim();
+    final employmentType = pending['employmentType']?.toString().trim();
+
+    if (dept != null && dept.isNotEmpty) {
+      body['dept'] = dept;
+      body['department'] = dept;
+    }
+    final isStudent =
+        (actualRole.isNotEmpty ? actualRole : pendingRole) == 'student';
+    if (isStudent && year != null && year.isNotEmpty) {
+      body['year'] = year;
+      body['yearLevel'] = year;
+    }
+    if (contact != null && contact.isNotEmpty) {
+      body['contact'] = contact;
+    }
+    if (employmentType != null && employmentType.isNotEmpty) {
+      body['employmentType'] = employmentType;
+    }
+
+    if (body.isNotEmpty) {
+      try {
+        for (final method in ['PATCH', 'PUT']) {
+          final uri = Uri.parse('$baseUrl/users/profile');
+          final res = method == 'PATCH'
+              ? await http.patch(uri,
+                  headers: {
+                    'Authorization': 'Bearer $token',
+                    'Content-Type': 'application/json',
+                  },
+                  body: jsonEncode(body))
+              : await http.put(uri,
+                  headers: {
+                    'Authorization': 'Bearer $token',
+                    'Content-Type': 'application/json',
+                  },
+                  body: jsonEncode(body));
+          if (res.statusCode == 200) break;
+        }
+      } catch (_) {}
+    }
+
+    await prefs.remove(_pendingFieldsKey(normalizedEmail));
   }
 
   Future<Map<String, dynamic>> register({
     required String name,
     required String email,
-    required String password,
+    String? password,
     required String idNumber,
     String? age,
     String? department,
     String? yearLevel,
+    String? contact,
+    String? employmentType,
     String? accessCode,
     String role = 'Student',
   }) async {
@@ -354,33 +524,51 @@ class AuthService {
       final String normalizedRole = switch (role.trim().toUpperCase()) {
         'STUDENT' => 'Student',
         'VISITOR' => 'Visitor',
+        'FACULTY' => 'Faculty',
+        'ADMIN' => 'Admin',
         _ => role.trim(),
+      };
+      final String trimmedEmail = email.trim();
+      final String trimmedId = idNumber.trim();
+      final String trimmedAge = age?.trim() ?? '';
+      final String trimmedDept = department?.trim() ?? '';
+      final String trimmedYear = yearLevel?.trim() ?? '';
+      final String trimmedContact = contact?.trim() ?? '';
+      final String trimmedEmploymentType = employmentType?.trim() ?? '';
+      final String trimmedAccessCode = accessCode?.trim() ?? '';
+
+      final Map<String, dynamic> payload = {
+        'name': name.trim(),
+        'email': trimmedEmail,
+        if (password != null && password.isNotEmpty) 'password': password,
+        'idNumber': trimmedId,
+        'role': normalizedRole,
+        if (trimmedAge.isNotEmpty)
+          'age': int.tryParse(trimmedAge) ?? trimmedAge,
+        if (trimmedDept.isNotEmpty) ...{
+          'dept': trimmedDept,
+          'department': trimmedDept,
+        },
+        if (trimmedYear.isNotEmpty) ...{
+          'year': trimmedYear,
+          'yearLevel': trimmedYear,
+        },
+        if (trimmedContact.isNotEmpty) ...{
+          'contact': trimmedContact,
+          'contactNumber': trimmedContact,
+        },
+        if (trimmedEmploymentType.isNotEmpty)
+          'employmentType': trimmedEmploymentType,
+        if (trimmedAccessCode.isNotEmpty) 'accessCode': trimmedAccessCode,
       };
 
       final response = await http.post(
         Uri.parse('$baseUrl/auth/register'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'name': name,
-          'email': email,
-          'password': password,
-          'idNumber': idNumber,
-          'role': normalizedRole,
-          if (age != null && age.isNotEmpty) 'age': int.tryParse(age) ?? age,
-          if (department != null && department.isNotEmpty) ...{
-            'dept': department,
-            'department': department,
-          },
-          if (yearLevel != null && yearLevel.isNotEmpty) ...{
-            'year': yearLevel,
-            'yearLevel': yearLevel,
-          },
-          if (accessCode != null && accessCode.isNotEmpty)
-            'accessCode': accessCode,
-        }),
+        body: jsonEncode(payload),
       );
       print(
-          'DEBUG AUTH: register body sent → role=$normalizedRole, dept=$department, year=$yearLevel, age=$age, status=${response.statusCode}');
+          'DEBUG AUTH: register body sent → role=$normalizedRole, dept=$trimmedDept, year=$trimmedYear, employmentType=$trimmedEmploymentType, age=$trimmedAge, status=${response.statusCode}');
       print('DEBUG AUTH: register response → ${response.body}');
 
       dynamic data;
@@ -391,14 +579,14 @@ class AuthService {
       }
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final deptVal = department?.trim() ?? '';
-        final yearVal = yearLevel?.trim() ?? '';
-        if (normalizedRole.toUpperCase() == 'STUDENT' &&
-            (deptVal.isNotEmpty || yearVal.isNotEmpty)) {
-          final prefs = await SharedPreferences.getInstance();
-          if (deptVal.isNotEmpty) await prefs.setString('pending_dept', deptVal);
-          if (yearVal.isNotEmpty) await prefs.setString('pending_year', yearVal);
-        }
+        await _savePendingRegistrationFields(
+          email: trimmedEmail,
+          role: normalizedRole,
+          dept: trimmedDept,
+          year: trimmedYear,
+          contact: trimmedContact,
+          employmentType: trimmedEmploymentType,
+        );
 
         final token = data is Map
             ? (data['token'] ?? data['data']?['token'] ?? data['user']?['token'])
@@ -406,16 +594,24 @@ class AuthService {
         if (token != null) {
           final trimmed = token.toString().trim();
           if (_isValidJwt(trimmed)) {
-            await _applyPendingStudentFields(trimmed);
+            await _applyPendingRegistrationFields(
+              trimmed,
+              email: trimmedEmail,
+              role: normalizedRole,
+            );
           }
         }
 
-        // Surface emailWarning so the UI can show appropriate messaging
+        // Surface emailWarning and server message so the UI can show appropriate messaging
         final bool emailWarning =
             data is Map && (data['emailWarning'] == true);
+        final String? serverMessage =
+            data is Map ? data['message']?.toString() : null;
         return {
           'success': true,
           'data': data ?? {},
+          if (serverMessage != null && serverMessage.isNotEmpty)
+            'message': serverMessage,
           if (emailWarning) 'emailWarning': true,
         };
       } else {

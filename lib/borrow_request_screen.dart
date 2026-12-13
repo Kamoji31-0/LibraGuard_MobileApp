@@ -2192,8 +2192,9 @@ class _BorrowRequestScreenState extends State<BorrowRequestScreen> {
               _borrowerName.isNotEmpty ? _borrowerName : 'Not available'),
           _buildSummaryRow(
               'Role', _borrowerRole.isNotEmpty ? _borrowerRole : 'N/A'),
-          _buildSummaryRow(
-              'Department', _borrowerDept.isNotEmpty ? _borrowerDept : 'N/A'),
+          if (_borrowerRole.toLowerCase() != 'visitor')
+            _buildSummaryRow('Department',
+                _borrowerDept.isNotEmpty ? _borrowerDept : 'N/A'),
           if (_borrowerRole.toLowerCase() == 'student')
             _buildSummaryRow(
                 'Year', _borrowerYear.isNotEmpty ? _borrowerYear : 'N/A'),

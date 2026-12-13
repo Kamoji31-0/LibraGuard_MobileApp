@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:timezone/data/latest_10y.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 import 'borrow_service.dart';
 import 'pc_service.dart';
+import 'secure_storage_service.dart';
 
 class NotificationItem {
   final String id;
@@ -57,6 +59,13 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
 
   static const String _notificationsLogKey = 'notifications_log_list';
+
+  /// Increments whenever the stored notification list changes so open screens
+  /// (e.g. Home bell badge or NotificationScreen) refresh immediately.
+  final ValueNotifier<int> notificationRefreshNotifier = ValueNotifier<int>(0);
+
+  OverlayEntry? _activeBannerEntry;
+  Timer? _activeBannerTimer;
 
   // [handleLaunchDetails] is only safe to run when a real Flutter UI/widget
   // tree exists (i.e. app started from main()). The WorkManager background
@@ -120,6 +129,167 @@ class NotificationService {
     }
   }
 
+  /// Routes an FCM push tap based on its `data` payload.
+  void handleFcmNavigation(Map<String, dynamic> data) {
+    final String? type = data['type']?.toString();
+    final String? entity = data['entity']?.toString();
+    if (type == 'status_change') {
+      _handleNotificationTap(entity == 'pc' ? 'status_pc' : 'status_borrow');
+    } else if (type == 'gate_log') {
+      _handleNotificationTap('gate');
+    } else if (type == 'capacity') {
+      _handleNotificationTap('capacity');
+    } else {
+      _handleNotificationTap(data['payload']?.toString());
+    }
+  }
+
+  void _dismissActiveBanner() {
+    _activeBannerTimer?.cancel();
+    _activeBannerTimer = null;
+    try {
+      _activeBannerEntry?.remove();
+    } catch (_) {}
+    _activeBannerEntry = null;
+  }
+
+  /// Shows a non-blocking top pop-up banner inside the app when in foreground
+  /// (especially important on Web where browsers suppress foreground system banners).
+  void showForegroundBanner({
+    required String title,
+    required String body,
+    String? payload,
+  }) {
+    final overlay = navigatorKey.currentState?.overlay;
+    if (overlay == null) return;
+
+    _dismissActiveBanner();
+
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final isDark = theme.brightness == Brightness.dark;
+        final accent = theme.colorScheme.secondary;
+        final bg = isDark ? const Color(0xFF1E293B) : Colors.white;
+        final textColor = isDark ? Colors.white : const Color(0xFF1D2939);
+
+        return Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: -24.0, end: 0.0),
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                builder: (context, offsetY, child) => Transform.translate(
+                  offset: Offset(0, offsetY),
+                  child: child,
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  child: GestureDetector(
+                    onTap: () {
+                      _dismissActiveBanner();
+                      _handleNotificationTap(payload);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: bg,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: accent.withValues(alpha: 0.35),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.16),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.12),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.notifications_active_rounded,
+                              color: accent,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                if (body.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    body,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: textColor.withValues(alpha: 0.78),
+                                      fontSize: 12.5,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.close,
+                                size: 18,
+                                color: textColor.withValues(alpha: 0.5)),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 28, minHeight: 28),
+                            onPressed: _dismissActiveBanner,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    _activeBannerEntry = entry;
+    overlay.insert(entry);
+    _activeBannerTimer = Timer(const Duration(seconds: 5), () {
+      if (_activeBannerEntry == entry) {
+        _dismissActiveBanner();
+      }
+    });
+  }
+
   Future<void> requestPermissions() async {
     final AndroidFlutterLocalNotificationsPlugin? androidImplementation =
         _notifications.resolvePlatformSpecificImplementation<
@@ -163,22 +333,24 @@ class NotificationService {
       audioAttributesUsage: AudioAttributesUsage.alarm,
     );
 
-    // 3. Status Updates Channel
+    // 3. Status Updates Channel (high importance for heads-up popups)
     const AndroidNotificationChannel statusChannel = AndroidNotificationChannel(
-      'lg_status',
+      'lg_status_v2',
       'Status Updates',
       description: 'Approval/rejection notifications for borrow/PC requests',
-      importance: Importance.defaultImportance,
+      importance: Importance.high,
       enableVibration: true,
+      playSound: true,
     );
 
-    // 4. Gate Log Channel
+    // 4. Gate Log Channel (high importance for heads-up popups)
     const AndroidNotificationChannel gateChannel = AndroidNotificationChannel(
-      'lg_gate',
+      'lg_gate_v2',
       'Gate Logs',
       description: 'Instant notification on entry/exit gate records',
-      importance: Importance.defaultImportance,
+      importance: Importance.high,
       enableVibration: true,
+      playSound: true,
     );
 
     // 5. Library Capacity Channel
@@ -362,59 +534,83 @@ class NotificationService {
     required String itemTitle,
     required String id,
   }) async {
-    final int idHash = id.hashCode.abs() % 8000;
+    final String lower = status.toLowerCase().trim();
+    final String statusKey = lower.replaceAll(RegExp(r'\s+'), '_');
+    final int idHash = '${type}_${id}_$statusKey'.hashCode.abs() % 8000;
     final int notifId = (type == 'borrow' ? 30000 : 31000) + idHash;
 
     String bodyText = '';
     if (type == 'borrow') {
-      if (status.toLowerCase().contains('approved')) {
+      if (lower.contains('checked_out') ||
+          lower.contains('checked out') ||
+          lower.contains('borrowed')) {
+        bodyText = '"$itemTitle" has been checked out!';
+      } else if (lower.contains('approved')) {
         bodyText = 'Your request for "$itemTitle" has been approved!';
-      } else if (status.toLowerCase().contains('rejected')) {
+      } else if (lower.contains('returned')) {
+        bodyText = '"$itemTitle" has been marked as returned. Thank you!';
+      } else if (lower.contains('rejected')) {
         bodyText = 'Your request for "$itemTitle" was rejected.';
-      } else if (status.toLowerCase().contains('cancelled')) {
+      } else if (lower.contains('void')) {
+        bodyText = 'Your request for "$itemTitle" was voided.';
+      } else if (lower.contains('cancelled')) {
         bodyText = 'Your request for "$itemTitle" was cancelled.';
       } else {
-        bodyText = 'Your request status updated to: $status';
+        bodyText = 'Your request for "$itemTitle" updated to: $status';
       }
     } else {
-      if (status.toLowerCase().contains('active')) {
+      if (lower.contains('active')) {
         bodyText = 'Your PC session for "$itemTitle" is now active!';
-      } else if (status.toLowerCase().contains('completed')) {
+      } else if (lower.contains('completed')) {
         bodyText = 'Your PC session for "$itemTitle" has completed.';
-      } else if (status.toLowerCase().contains('cancelled')) {
+      } else if (lower.contains('rejected')) {
+        bodyText = 'Your PC reservation for "$itemTitle" was rejected.';
+      } else if (lower.contains('cancelled')) {
         bodyText = 'Your PC reservation for "$itemTitle" was cancelled.';
       } else {
-        bodyText = 'Your PC session status updated to: $status';
+        bodyText = 'Your PC session for "$itemTitle" updated to: $status';
       }
     }
+
+    final String titleText = type == 'borrow'
+        ? '📚 Borrow Request Update'
+        : '💻 PC Reservation Update';
+    final String payloadStr = type == 'borrow' ? 'status_borrow' : 'status_pc';
 
     if (!kIsWeb) {
       const AndroidNotificationDetails androidDetails =
           AndroidNotificationDetails(
-        'lg_status',
+        'lg_status_v2',
         'Status Updates',
         channelDescription: 'Approval/rejection updates',
         importance: Importance.high,
         priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
+        visibility: NotificationVisibility.public,
       );
 
       const NotificationDetails details =
           NotificationDetails(android: androidDetails);
 
-      await _notifications.show(
+      await _safeShowNotification(
         id: notifId,
-        title: type == 'borrow'
-            ? '📚 Borrow Request Update'
-            : '💻 PC Reservation Update',
+        title: titleText,
         body: bodyText,
-        notificationDetails: details,
-        payload: type == 'borrow' ? 'status_borrow' : 'status_pc',
+        details: details,
+        payload: payloadStr,
       );
     }
 
-    // Save to dynamic log list
+    showForegroundBanner(
+      title: titleText,
+      body: bodyText,
+      payload: payloadStr,
+    );
+
+    // Save to dynamic log list with status-scoped ID so subsequent updates aren't deduplicated away
     await logNotification(NotificationItem(
-      id: id,
+      id: '${id}_$statusKey',
       title: type == 'borrow' ? 'Borrow Update' : 'PC Session Update',
       subtitle: bodyText,
       type: 'status',
@@ -446,27 +642,37 @@ class NotificationService {
     if (!kIsWeb) {
       const AndroidNotificationDetails androidDetails =
           AndroidNotificationDetails(
-        'lg_gate',
+        'lg_gate_v2',
         'Gate Logs',
         channelDescription: 'RFID entry/exit notifications',
         importance: Importance.high,
         priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
+        visibility: NotificationVisibility.public,
       );
 
       const NotificationDetails details =
           NotificationDetails(android: androidDetails);
 
-      await _notifications.show(
+      await _safeShowNotification(
         id: notifId,
         title: title,
         body: bodyText,
-        notificationDetails: details,
+        details: details,
         payload: 'gate',
       );
     }
 
+    showForegroundBanner(
+      title: title,
+      body: bodyText,
+      payload: 'gate',
+    );
+
+    final String logItemId = isTimeOut ? '${logId}_out' : '${logId}_in';
     await logNotification(NotificationItem(
-      id: logId,
+      id: logItemId,
       title: title,
       subtitle: bodyText,
       type: 'gate',
@@ -591,6 +797,7 @@ class NotificationService {
   }
 
   static const String _deletedNotificationsKey = 'deleted_notifications_ids';
+  static const String _syncBaselineKey = 'notifications_sync_baseline';
 
   Future<String> _getDeletedLogKey() async {
     final userId = await _getCurrentUserId();
@@ -600,16 +807,131 @@ class NotificationService {
     return '${_deletedNotificationsKey}_$userId';
   }
 
+  Future<String> _getSyncBaselineKey() async {
+    final userId = await _getCurrentUserId();
+    if (userId == null || userId.isEmpty) {
+      return _syncBaselineKey;
+    }
+    return '${_syncBaselineKey}_$userId';
+  }
+
+  Future<DateTime> _getOrInitSyncBaseline() async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = await _getSyncBaselineKey();
+    final logKey = await _getLogKey();
+
+    String? raw = prefs.getString(key);
+    raw ??= await SecureStorageService().readString(key);
+
+    if (raw != null && raw.isNotEmpty) {
+      final parsed = DateTime.tryParse(raw);
+      if (parsed != null) {
+        if (prefs.getString(key) == null) {
+          await prefs.setString(key, parsed.toIso8601String());
+        }
+        return parsed;
+      }
+    }
+
+    // Fresh install / reinstall (empty log): anchor baseline to now so old
+    // historical records from prior installs are not resurrected as unread/old alerts.
+    final bool hasExistingLogs = (prefs.getString(logKey) ?? '').isNotEmpty;
+    final DateTime baseline = hasExistingLogs
+        ? DateTime.fromMillisecondsSinceEpoch(0)
+        : DateTime.now();
+    await _setSyncBaseline(baseline);
+    return baseline;
+  }
+
+  Future<void> _setSyncBaseline(DateTime time) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = await _getSyncBaselineKey();
+    final iso = time.toIso8601String();
+    await prefs.setString(key, iso);
+    await SecureStorageService().writeString(key, iso);
+  }
+
   Future<Set<String>> getDeletedNotificationIds() async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final String key = await _getDeletedLogKey();
       final List<String>? list = prefs.getStringList(key);
-      if (list != null) {
+      if (list != null && list.isNotEmpty) {
         return list.toSet();
+      }
+
+      // Best-effort restore from secure storage (survives reinstall on platforms with Keychain/backup)
+      final secureRaw = await SecureStorageService().readString(key);
+      if (secureRaw != null && secureRaw.isNotEmpty) {
+        final decoded = (jsonDecode(secureRaw) as List).map((e) => e.toString()).toList();
+        await prefs.setStringList(key, decoded);
+        return decoded.toSet();
       }
     } catch (_) {}
     return {};
+  }
+
+  Set<String> _expandDeletedVariants(String id) {
+    final variants = <String>{id};
+    const syncPrefixes = [
+      'sync_borrow_',
+      'sync_pickup_',
+      'sync_due_',
+      'sync_pc_end_',
+      'sync_pc_',
+      'sync_gate_',
+    ];
+
+    String base = id;
+    for (final prefix in syncPrefixes) {
+      if (base.startsWith(prefix)) {
+        base = base.substring(prefix.length);
+        variants.add(base);
+        break;
+      }
+    }
+
+    if (id.startsWith('sync_gate_') && (base.endsWith('_in') || base.endsWith('_out'))) {
+      variants.add(base);
+    } else if (!id.startsWith('sync_') && (id.endsWith('_in') || id.endsWith('_out'))) {
+      variants.add('sync_gate_$id');
+    } else if (!id.startsWith('sync_')) {
+      variants.add('sync_borrow_$base');
+      variants.add('sync_pc_$base');
+      // If deleting a status-suffixed item like "<txId>_approved", also block sync_borrow_<txId>
+      for (final suffix in [
+        '_approved',
+        '_checked_out',
+        '_borrowed',
+        '_returned',
+        '_rejected',
+        '_voided',
+        '_cancelled_borrow',
+        '_cancelled_pc',
+        '_cancelled',
+        '_active',
+        '_completed',
+      ]) {
+        if (base.endsWith(suffix)) {
+          final entityId = base.substring(0, base.length - suffix.length);
+          if (entityId.isNotEmpty) {
+            variants.add(entityId);
+            variants.add('sync_borrow_$entityId');
+            variants.add('sync_pc_$entityId');
+          }
+        }
+      }
+    }
+
+    return variants;
+  }
+
+  bool _isNotificationDeleted(Set<String> deletedIds, String id) {
+    if (deletedIds.contains(id)) return true;
+    for (final v in _expandDeletedVariants(id)) {
+      if (deletedIds.contains(v)) return true;
+    }
+    return false;
   }
 
   Future<void> _recordDeletedNotificationId(String id) async {
@@ -617,22 +939,13 @@ class NotificationService {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final String key = await _getDeletedLogKey();
       final Set<String> deleted = await getDeletedNotificationIds();
-      deleted.add(id);
-      if (id.startsWith('sync_borrow_')) {
-        deleted.add(id.replaceFirst('sync_borrow_', ''));
-      } else {
-        deleted.add('sync_borrow_$id');
-      }
-      if (id.startsWith('sync_pc_')) {
-        deleted.add(id.replaceFirst('sync_pc_', ''));
-      } else {
-        deleted.add('sync_pc_$id');
-      }
+      deleted.addAll(_expandDeletedVariants(id));
       final list = deleted.toList();
       if (list.length > 500) {
         list.removeRange(0, list.length - 500);
       }
       await prefs.setStringList(key, list);
+      await SecureStorageService().writeString(key, jsonEncode(list));
     } catch (_) {}
   }
 
@@ -641,34 +954,25 @@ class NotificationService {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final String key = await _getLogKey();
       final List<NotificationItem> currentList = await getStoredNotifications();
+      final variants = _expandDeletedVariants(id);
 
-      final updatedList = currentList.where((n) {
-        if (n.id == id) return false;
-        if (n.id == 'sync_borrow_$id' || id == 'sync_borrow_${n.id}') return false;
-        if (n.id == 'sync_pc_$id' || id == 'sync_pc_${n.id}') return false;
-        return true;
-      }).toList();
+      final updatedList = currentList
+          .where((n) => !variants.contains(n.id) && n.id != id)
+          .toList();
 
       final String rawJson =
           jsonEncode(updatedList.map((e) => e.toJson()).toList());
       await prefs.setString(key, rawJson);
 
       await _recordDeletedNotificationId(id);
+      notificationRefreshNotifier.value++;
     } catch (_) {}
   }
 
   Future<void> logNotification(NotificationItem item) async {
     try {
       final Set<String> deletedIds = await getDeletedNotificationIds();
-      if (deletedIds.contains(item.id)) {
-        return;
-      }
-      if (item.id.startsWith('sync_borrow_') &&
-          deletedIds.contains(item.id.replaceFirst('sync_borrow_', ''))) {
-        return;
-      }
-      if (item.id.startsWith('sync_pc_') &&
-          deletedIds.contains(item.id.replaceFirst('sync_pc_', ''))) {
+      if (_isNotificationDeleted(deletedIds, item.id)) {
         return;
       }
 
@@ -693,6 +997,7 @@ class NotificationService {
       final String rawJson =
           jsonEncode(currentList.map((e) => e.toJson()).toList());
       await prefs.setString(key, rawJson);
+      notificationRefreshNotifier.value++;
     } catch (_) {}
   }
 
@@ -729,6 +1034,8 @@ class NotificationService {
       }
       final String key = await _getLogKey();
       await prefs.remove(key);
+      await _setSyncBaseline(DateTime.now());
+      notificationRefreshNotifier.value++;
     } catch (_) {}
   }
 
@@ -748,6 +1055,7 @@ class NotificationService {
         final String rawJson =
             jsonEncode(currentList.map((e) => e.toJson()).toList());
         await prefs.setString(key, rawJson);
+        notificationRefreshNotifier.value++;
       }
     } catch (_) {}
   }
@@ -763,6 +1071,7 @@ class NotificationService {
       final String rawJson =
           jsonEncode(currentList.map((e) => e.toJson()).toList());
       await prefs.setString(key, rawJson);
+      notificationRefreshNotifier.value++;
     } catch (_) {}
   }
 
@@ -771,20 +1080,26 @@ class NotificationService {
       final userId = await _getCurrentUserId();
       if (userId == null || userId.isEmpty) return;
 
+      final DateTime baseline = await _getOrInitSyncBaseline();
       final Set<String> deletedIds = await getDeletedNotificationIds();
       final SharedPreferences prefs = await SharedPreferences.getInstance();
 
-      // 1. Reconstruct from Borrow Transactions
+      // 1. Reconstruct from Borrow Transactions (only events after baseline)
       try {
         final txs = await BorrowService().getPersistentCachedTransactions();
         for (final tx in txs) {
           final syncId = 'sync_borrow_${tx.id}';
-          if (!deletedIds.contains(syncId) && !deletedIds.contains(tx.id)) {
+          if (!_isNotificationDeleted(deletedIds, syncId) &&
+              !_isNotificationDeleted(deletedIds, tx.id)) {
             String bodyText = '';
             if (tx.status.toLowerCase().contains('approved') || tx.status.toLowerCase().contains('checked out')) {
               bodyText = 'Your request for "${tx.bookTitle}" has been approved!';
+            } else if (tx.status.toLowerCase().contains('returned')) {
+              bodyText = '"${tx.bookTitle}" has been marked as returned. Thank you!';
             } else if (tx.status.toLowerCase().contains('rejected')) {
               bodyText = 'Your request for "${tx.bookTitle}" was rejected.';
+            } else if (tx.status.toLowerCase().contains('void')) {
+              bodyText = 'Your request for "${tx.bookTitle}" was voided.';
             } else if (tx.status.toLowerCase().contains('cancelled')) {
               bodyText = 'Your request for "${tx.bookTitle}" was cancelled.';
             } else if (tx.status.toLowerCase().contains('pending')) {
@@ -792,35 +1107,43 @@ class NotificationService {
             }
 
             if (bodyText.isNotEmpty) {
-              DateTime fired = DateTime.now();
-              if (tx.borrowDate.isNotEmpty) {
-                fired = DateTime.tryParse(tx.borrowDate) ?? DateTime.now();
-              }
+              final DateTime? parsedBorrowDate = tx.borrowDate.isNotEmpty
+                  ? DateTime.tryParse(tx.borrowDate)?.toLocal()
+                  : null;
+              final DateTime? parsedReturnDate =
+                  (tx.returnDate != null && tx.returnDate!.isNotEmpty)
+                      ? DateTime.tryParse(tx.returnDate!)?.toLocal()
+                      : null;
+              final DateTime? fired = parsedReturnDate ?? parsedBorrowDate;
 
-              await logNotification(NotificationItem(
-                id: syncId,
-                title: 'Borrow Update',
-                subtitle: bodyText,
-                type: 'status',
-                firedAt: fired,
-                isRead: true,
-              ));
+              if (fired != null && fired.isAfter(baseline)) {
+                await logNotification(NotificationItem(
+                  id: syncId,
+                  title: 'Borrow Update',
+                  subtitle: bodyText,
+                  type: 'status',
+                  firedAt: fired,
+                  isRead: true,
+                ));
+              }
             }
           }
 
-          // Also check for pickup reminder if reached
+          // Also check for pickup reminder if reached after baseline
           if (tx.status.toLowerCase().contains('pending') && tx.pickupDeadline.isNotEmpty) {
             try {
               final DateTime deadline = DateTime.parse(tx.pickupDeadline).toLocal();
+              final DateTime triggerAt = deadline.subtract(const Duration(days: 1));
               final syncDeadlineId = 'sync_pickup_${tx.id}';
-              if (!deletedIds.contains(syncDeadlineId) && !deletedIds.contains(tx.id)) {
-                if (DateTime.now().isAfter(deadline.subtract(const Duration(days: 1)))) {
+              if (!_isNotificationDeleted(deletedIds, syncDeadlineId) &&
+                  !_isNotificationDeleted(deletedIds, tx.id)) {
+                if (DateTime.now().isAfter(triggerAt) && triggerAt.isAfter(baseline)) {
                   await logNotification(NotificationItem(
                     id: syncDeadlineId,
                     title: '⏰ Pickup Reminder',
                     subtitle: 'Don\'t forget to pick up "${tx.bookTitle}".',
                     type: 'deadline',
-                    firedAt: deadline.subtract(const Duration(days: 1)),
+                    firedAt: triggerAt,
                     isRead: true,
                   ));
                 }
@@ -828,19 +1151,21 @@ class NotificationService {
             } catch (_) {}
           }
 
-          // Also check for due date reminder if reached
+          // Also check for due date reminder if reached after baseline
           if ((tx.status.toLowerCase().contains('approved') || tx.status.toLowerCase().contains('checked out')) && tx.dueDate.isNotEmpty) {
             try {
               final DateTime due = DateTime.parse(tx.dueDate).toLocal();
+              final DateTime triggerAt = due.subtract(const Duration(days: 1));
               final syncDueId = 'sync_due_${tx.id}';
-              if (!deletedIds.contains(syncDueId) && !deletedIds.contains(tx.id)) {
-                if (DateTime.now().isAfter(due.subtract(const Duration(days: 1)))) {
+              if (!_isNotificationDeleted(deletedIds, syncDueId) &&
+                  !_isNotificationDeleted(deletedIds, tx.id)) {
+                if (DateTime.now().isAfter(triggerAt) && triggerAt.isAfter(baseline)) {
                   await logNotification(NotificationItem(
                     id: syncDueId,
                     title: '🚨 Book Due Reminder',
                     subtitle: '"${tx.bookTitle}" is due for return.',
                     type: 'deadline',
-                    firedAt: due.subtract(const Duration(days: 1)),
+                    firedAt: triggerAt,
                     isRead: true,
                   ));
                 }
@@ -850,12 +1175,13 @@ class NotificationService {
         }
       } catch (_) {}
 
-      // 2. Reconstruct from PC Sessions
+      // 2. Reconstruct from PC Sessions (only events after baseline)
       try {
         final sessions = await PcService().getPersistentCachedSessions();
         for (final sess in sessions) {
           final syncId = 'sync_pc_${sess.id}';
-          if (!deletedIds.contains(syncId) && !deletedIds.contains(sess.id)) {
+          if (!_isNotificationDeleted(deletedIds, syncId) &&
+              !_isNotificationDeleted(deletedIds, sess.id)) {
             String bodyText = '';
             if (sess.status.toLowerCase().contains('active')) {
               bodyText = 'Your PC session for "${sess.computerName}" is now active!';
@@ -868,36 +1194,40 @@ class NotificationService {
             }
 
             if (bodyText.isNotEmpty) {
-              DateTime fired = DateTime.now();
+              DateTime? fired;
               if (sess.startTime != null && sess.startTime!.isNotEmpty) {
-                fired = DateTime.tryParse(sess.startTime!) ?? DateTime.now();
+                fired = DateTime.tryParse(sess.startTime!)?.toLocal();
               } else if (sess.createdAt != null && sess.createdAt!.isNotEmpty) {
-                fired = DateTime.tryParse(sess.createdAt!) ?? DateTime.now();
+                fired = DateTime.tryParse(sess.createdAt!)?.toLocal();
               }
 
-              await logNotification(NotificationItem(
-                id: syncId,
-                title: 'PC Session Update',
-                subtitle: bodyText,
-                type: 'status',
-                firedAt: fired,
-                isRead: true,
-              ));
+              if (fired != null && fired.isAfter(baseline)) {
+                await logNotification(NotificationItem(
+                  id: syncId,
+                  title: 'PC Session Update',
+                  subtitle: bodyText,
+                  type: 'status',
+                  firedAt: fired,
+                  isRead: true,
+                ));
+              }
             }
           }
 
           if (sess.endTime != null && sess.endTime!.isNotEmpty) {
             try {
               final DateTime end = DateTime.parse(sess.endTime!).toLocal();
+              final DateTime triggerAt = end.subtract(const Duration(minutes: 5));
               final syncEndId = 'sync_pc_end_${sess.id}';
-              if (!deletedIds.contains(syncEndId) && !deletedIds.contains(sess.id)) {
-                if (DateTime.now().isAfter(end.subtract(const Duration(minutes: 5)))) {
+              if (!_isNotificationDeleted(deletedIds, syncEndId) &&
+                  !_isNotificationDeleted(deletedIds, sess.id)) {
+                if (DateTime.now().isAfter(triggerAt) && triggerAt.isAfter(baseline)) {
                   await logNotification(NotificationItem(
                     id: syncEndId,
                     title: '⚠️ PC Session Alert',
                     subtitle: 'Session for "${sess.computerName}" ending/ended.',
                     type: 'status',
-                    firedAt: end.subtract(const Duration(minutes: 5)),
+                    firedAt: triggerAt,
                     isRead: true,
                   ));
                 }
@@ -907,7 +1237,7 @@ class NotificationService {
         }
       } catch (_) {}
 
-      // 3. Reconstruct from Gate Logs
+      // 3. Reconstruct from Gate Logs (only events after baseline)
       try {
         final gateLogsRaw = prefs.getString('cached_gate_logs');
         if (gateLogsRaw != null) {
@@ -926,30 +1256,41 @@ class NotificationService {
             final syncInId = 'sync_gate_${logId}_in';
             final syncOutId = 'sync_gate_${logId}_out';
 
-            if (timeIn.isNotEmpty && !deletedIds.contains(syncInId) && !deletedIds.contains(logId)) {
-              DateTime fired = DateTime.tryParse(timeIn) ?? DateTime.now();
-              final timeStr = _formatTimeString(timeIn);
-              await logNotification(NotificationItem(
-                id: syncInId,
-                title: '🚪 Library Check-In',
-                subtitle: 'Welcome to the library! Checked in at Lane $lane — $timeStr.',
-                type: 'gate',
-                firedAt: fired,
-                isRead: true,
-              ));
+            if (timeIn.isNotEmpty &&
+                !_isNotificationDeleted(deletedIds, syncInId) &&
+                !_isNotificationDeleted(deletedIds, logId)) {
+              final DateTime? fired = DateTime.tryParse(timeIn)?.toLocal();
+              if (fired != null && fired.isAfter(baseline)) {
+                final timeStr = _formatTimeString(timeIn);
+                await logNotification(NotificationItem(
+                  id: syncInId,
+                  title: '🚪 Library Check-In',
+                  subtitle: 'Welcome to the library! Checked in at Lane $lane — $timeStr.',
+                  type: 'gate',
+                  firedAt: fired,
+                  isRead: true,
+                ));
+              }
             }
 
-            if (timeOut != null && timeOut.isNotEmpty && timeOut != 'null' && timeOut != 'Active' && !deletedIds.contains(syncOutId) && !deletedIds.contains(logId)) {
-              DateTime fired = DateTime.tryParse(timeOut) ?? DateTime.now();
-              final timeStr = _formatTimeString(timeOut);
-              await logNotification(NotificationItem(
-                id: syncOutId,
-                title: '🚪 Library Check-Out',
-                subtitle: 'Thank you for visiting! Checked out at Lane $lane — $timeStr.',
-                type: 'gate',
-                firedAt: fired,
-                isRead: true,
-              ));
+            if (timeOut != null &&
+                timeOut.isNotEmpty &&
+                timeOut != 'null' &&
+                timeOut != 'Active' &&
+                !_isNotificationDeleted(deletedIds, syncOutId) &&
+                !_isNotificationDeleted(deletedIds, logId)) {
+              final DateTime? fired = DateTime.tryParse(timeOut)?.toLocal();
+              if (fired != null && fired.isAfter(baseline)) {
+                final timeStr = _formatTimeString(timeOut);
+                await logNotification(NotificationItem(
+                  id: syncOutId,
+                  title: '🚪 Library Check-Out',
+                  subtitle: 'Thank you for visiting! Checked out at Lane $lane — $timeStr.',
+                  type: 'gate',
+                  firedAt: fired,
+                  isRead: true,
+                ));
+              }
             }
           }
         }
@@ -978,14 +1319,20 @@ class NotificationService {
       const NotificationDetails details =
           NotificationDetails(android: androidDetails);
 
-      await _notifications.show(
+      await _safeShowNotification(
         id: notifId,
         title: title,
         body: bodyText,
-        notificationDetails: details,
+        details: details,
         payload: 'capacity',
       );
     }
+
+    showForegroundBanner(
+      title: title,
+      body: bodyText,
+      payload: 'capacity',
+    );
 
     await logNotification(NotificationItem(
       id: 'capacity_full_${DateTime.now().millisecondsSinceEpoch}',
@@ -1021,14 +1368,20 @@ class NotificationService {
       const NotificationDetails details =
           NotificationDetails(android: androidDetails);
 
-      await _notifications.show(
+      await _safeShowNotification(
         id: notifId,
         title: title,
         body: bodyText,
-        notificationDetails: details,
+        details: details,
         payload: 'capacity',
       );
     }
+
+    showForegroundBanner(
+      title: title,
+      body: bodyText,
+      payload: 'capacity',
+    );
 
     await logNotification(NotificationItem(
       id: 'capacity_avail_${DateTime.now().millisecondsSinceEpoch}',
@@ -1049,26 +1402,33 @@ class NotificationService {
     if (!kIsWeb) {
       const AndroidNotificationDetails androidDetails =
           AndroidNotificationDetails(
-        'lg_status',
+        'lg_status_v2',
         'Status Updates',
         channelDescription: 'Library notifications',
         importance: Importance.high,
         priority: Priority.high,
         enableVibration: true,
         playSound: true,
+        visibility: NotificationVisibility.public,
       );
 
       const NotificationDetails details =
           NotificationDetails(android: androidDetails);
 
-      await _notifications.show(
+      await _safeShowNotification(
         id: notifId,
         title: title,
         body: body,
-        notificationDetails: details,
+        details: details,
         payload: payload ?? 'general',
       );
     }
+
+    showForegroundBanner(
+      title: title,
+      body: body,
+      payload: payload ?? 'general',
+    );
 
     await logNotification(NotificationItem(
       id: notifId.toString(),
@@ -1077,6 +1437,26 @@ class NotificationService {
       type: type ?? 'status',
       firedAt: DateTime.now(),
     ));
+  }
+
+  /// Displays a local notification banner safely so logging still succeeds if
+  /// the platform plugin is unavailable (e.g., in headless/unit-test runs).
+  Future<void> _safeShowNotification({
+    required int id,
+    required String title,
+    required String body,
+    required NotificationDetails details,
+    String? payload,
+  }) async {
+    try {
+      await _notifications.show(
+        id: id,
+        title: title,
+        body: body,
+        notificationDetails: details,
+        payload: payload,
+      );
+    } catch (_) {}
   }
 
   String _formatTimeString(String rawIso) {
